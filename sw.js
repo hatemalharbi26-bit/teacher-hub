@@ -1,5 +1,5 @@
 
-const RELEASE=16,CACHE='step-master-offline-'+RELEASE;
+const RELEASE=17,CACHE='step-master-offline-'+RELEASE;
 const ROOT=new URL('./',self.location.href);
 const FILES=['index.html','bank-g.json','bank-v.json',...Array.from({length:4},(_,i)=>'reading-v7/r_'+(i+1)+'.json'),...Array.from({length:3},(_,i)=>'reading-v7/review_'+(i+1)+'.json'),...Array.from({length:9},(_,i)=>'reading-v7/pages_'+(i+1)+'.json')];
 const url=f=>new URL(f,ROOT).href;
