@@ -1,0 +1,13 @@
+
+const RELEASE=14,CACHE='step-master-offline-'+RELEASE;
+const ROOT=new URL('./',self.location.href);
+const FILES=['index.html','bank-g.json','bank-v.json',...Array.from({length:4},(_,i)=>'reading-v7/r_'+(i+1)+'.json'),...Array.from({length:3},(_,i)=>'reading-v7/review_'+(i+1)+'.json'),...Array.from({length:9},(_,i)=>'reading-v7/pages_'+(i+1)+'.json')];
+const url=f=>new URL(f,ROOT).href;
+self.addEventListener('install',e=>e.waitUntil(self.skipWaiting()));
+self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));
+async function status(){let c=await caches.open(CACHE),found=await Promise.all(FILES.map(f=>c.match(url(f))));return found.every(Boolean)}
+let caching=null;
+async function download(port){let c=await caches.open(CACHE),i=0;for(let f of FILES){let r=await fetch(url(f),{cache:'reload'});if(!r.ok)throw Error('تعذر تحميل '+f+' ('+r.status+')');if(f.endsWith('.json')){let d=await r.clone().json();if(!Array.isArray(d))throw Error('ملف غير صالح: '+f)}else{let t=await r.clone().text();if(!t.includes('const VERSION9='+RELEASE))throw Error('الإصدار المنشور لا يطابق الحزمة')}await c.put(url(f),r);port.postMessage({progress:++i,total:FILES.length})}if(!await status())throw Error('حزمة غير مكتملة');for(let k of await caches.keys())if(k.startsWith('step-master-offline-')&&k!==CACHE)await caches.delete(k);return {ready:true}}
+self.addEventListener('message',e=>{let port=e.ports[0];if(!port)return;e.waitUntil((async()=>{try{if(e.data?.type==='STATUS'){port.postMessage({ready:await status()});return}if(e.data?.type==='CACHE_ALL'){if(!caching)caching=download(port).finally(()=>{caching=null});port.postMessage(await caching);return}port.postMessage({error:'طلب غير معروف'})}catch(err){port.postMessage({error:String(err.message||err)})}})())});
+async function cached(key){let c=await caches.open(CACHE),r=await c.match(key);if(r)return r;for(let k of (await caches.keys()).filter(k=>k.startsWith('step-master-offline-')&&k!==CACHE).reverse()){let a=await caches.open(k),v=await a.match(key);if(v)return v}return null}
+self.addEventListener('fetch',e=>{let u=new URL(e.request.url);if(e.request.method!=='GET'||u.origin!==ROOT.origin||!u.pathname.startsWith(ROOT.pathname))return;let file=u.pathname.slice(ROOT.pathname.length);if(file==='version.json'||file==='sw.js')return;let nav=e.request.mode==='navigate'&&(file===''||file==='index.html'),key=nav?url('index.html'):url(file);if(!nav&&!FILES.includes(file))return;e.respondWith((async()=>{try{let r=await fetch(e.request);if(r.ok)return r;let old=await cached(key);return old||r}catch(err){let old=await cached(key);if(old)return old;return new Response('المحتوى غير محفوظ دون اتصال',{status:503,headers:{'Content-Type':'text/plain;charset=utf-8'}})}})())});
