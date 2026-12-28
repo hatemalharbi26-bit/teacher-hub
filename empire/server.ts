@@ -1,6 +1,5 @@
 
-import { initializeApp, cert } from "firebase-admin/app";
-import { getFirestore } from "firebase-admin/firestore";
+import { SQL } from "bun";
 import { Window } from "happy-dom";
 import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
 import { gzipSync, gunzipSync } from "node:zlib";
@@ -8,8 +7,9 @@ import { gzipSync, gunzipSync } from "node:zlib";
 const ORIGIN="https://hatemalharbi26-bit.github.io";
 const ENGINE="https://raw.githubusercontent.com/hatemalharbi26-bit/teacher-hub/09caac15a3ee109a1adf043e4938857c1e3f949d/empire/index.html";
 const COLL="empire_online_rooms_v1";
-const db= BUN_DB();
-function BUN_DB(){try{const value=Bun.env.FIREBASE_SERVICE_ACCOUNT_JSON;if(!value)return null;initializeApp({credential:cert(JSON.parse(value))});return getFirestore()}catch{console.error("Firestore initialization failed");return null}}
+const db=Bun.env.DATABASE_URL?new SQL(Bun.env.DATABASE_URL):null;
+let dbReady=false;
+if(db)try{await db`CREATE TABLE IF NOT EXISTS empire_rooms (code text PRIMARY KEY, state text NOT NULL, rev integer NOT NULL, created_at bigint NOT NULL, updated_at bigint NOT NULL)`;dbReady=true}catch(e){console.error("Database initialization failed",e?.code||"unknown")}
 const headers={"content-type":"application/json; charset=utf-8","access-control-allow-origin":ORIGIN,"access-control-allow-methods":"GET, POST, OPTIONS","access-control-allow-headers":"content-type","cache-control":"no-store","vary":"Origin"};
 const json=(x:any,status=200)=>new Response(JSON.stringify(x),{status,headers});
 const secret=()=>randomBytes(32).toString("hex");
@@ -48,10 +48,10 @@ function drop(code:string){let x=cache.get(code);if(x){try{x.engine.close();x.wi
 function trimCache(){if(cache.size<12)return;let idle=[...cache.values()].filter(x=>!locks.has(x.code)).sort((a,b)=>a.touched-b.touched);while(cache.size>=12&&idle.length)drop(idle.shift()!.code)}
 function packed(room:any){let copy={...room,states:Object.fromEntries(Object.entries(room.states||{}).map(([k,v]:any)=>{let {rivals,...rest}=v;return [k,rest]}))};let v=gzipSync(Buffer.from(JSON.stringify(copy))).toString("base64");if(v.length>900000)throw new HttpError("حجم الغرفة بلغ الحد المتاح؛ لم تحفظ العملية",409);return v}
 function unpack(v:string){let room=JSON.parse(gunzipSync(Buffer.from(v,"base64")).toString("utf8"));if(!room.full||!Array.isArray(room.players))throw Error("invalid room");for(let s of Object.values(room.states||{}) as any[])s.rivals=room.rivals;return room}
-function ready(){if(!db)throw new HttpError("قاعدة البيانات غير مهيأة",503);if(!selfTest?.ok)throw new HttpError("المحرك غير جاهز",503)}
-const ref=(code:string)=>db!.collection(COLL).doc(code);
-async function load(code:string):Promise<Entry>{let old=cache.get(code);if(old){old.touched=Date.now();return old}let doc=await ref(code).get();if(!doc.exists)throw new HttpError("الغرفة غير موجودة أو الرمز غير صحيح",404);let d=doc.data()!,x=makeEngine();try{x.engine.restore(unpack(d.state),code);let ent={...x,code,rev:Number(d.rev)||1,touched:Date.now()};trimCache();cache.set(code,ent);return ent}catch(e){x.window.close();throw e}}
-async function commit(ent:Entry){let room=ent.engine.room(),state=packed(room),prev=ent.rev;await db!.runTransaction(async tx=>{let r=ref(ent.code),d=await tx.get(r);if(!d.exists||d.data()?.rev!==prev)throw new HttpError("تغيرت الغرفة؛ أعد المحاولة",409);tx.update(r,{state,rev:prev+1,updatedAt:Date.now()})});ent.rev++;ent.touched=Date.now()}
+function ready(){if(!dbReady)throw new HttpError("قاعدة البيانات غير مهيأة",503);if(!selfTest?.ok)throw new HttpError("المحرك غير جاهز",503)}
+
+async function load(code:string):Promise<Entry>{let old=cache.get(code);if(old){old.touched=Date.now();return old}let rows=await db!`SELECT state,rev FROM empire_rooms WHERE code=${code}`;if(!rows.length)throw new HttpError("الغرفة غير موجودة أو الرمز غير صحيح",404);let d=rows[0],x=makeEngine();try{x.engine.restore(unpack(d.state),code);let ent={...x,code,rev:Number(d.rev)||1,touched:Date.now()};trimCache();cache.set(code,ent);return ent}catch(e){x.window.close();throw e}}
+async function commit(ent:Entry){let room=ent.engine.room(),state=packed(room),prev=ent.rev;let rows=await db!`UPDATE empire_rooms SET state=${state},rev=${prev+1},updated_at=${Date.now()} WHERE code=${ent.code} AND rev=${prev} RETURNING rev`;if(!rows.length)throw new HttpError("تغيرت الغرفة؛ أعد المحاولة",409);ent.rev++;ent.touched=Date.now()}
 function auth(ent:Entry,token:any){if(!validToken(token))throw new HttpError("يلزم تسجيل الدخول للغرفة",401);let h=hash(token),p=ent.engine.room().players.find((p:any)=>!p.bot&&match(p.token,h));if(!p)throw new HttpError("رمز الجلسة غير صالح",401);return p}
 function output(ent:Entry,p:any,token?:string){return {ok:true,code:ent.code,rev:ent.rev,...ent.engine.view(p.id),...(token?{token}:{})}}
 const rates=new Map<string,{start:number,count:number}>();
@@ -59,14 +59,14 @@ function rate(req:Request){let key=(req.headers.get("x-forwarded-for")||req.head
 async function handle(req:Request){
  let u=new URL(req.url);
  if(req.method==="OPTIONS")return new Response(null,{status:204,headers});
- if(req.method==="GET"&&u.pathname==="/")return json({app:"empire-online",health:"/health",engineReady:!!selfTest?.ok,databaseConfigured:!!db});
- if(req.method==="GET"&&u.pathname==="/health"){let connected=false;if(db)try{await db.collection(COLL).doc("__health__").get();connected=true}catch{}return json({ok:!!selfTest?.ok&&connected,app:"empire-online",version:37,database:connected,engine:selfTest,engineError:engineError||undefined},selfTest?.ok&&connected?200:503)}
+ if(req.method==="GET"&&u.pathname==="/")return json({app:"empire-online",health:"/health",engineReady:!!selfTest?.ok,databaseConfigured:dbReady});
+ if(req.method==="GET"&&u.pathname==="/health"){let connected=false;if(dbReady)try{await db!`SELECT 1`;connected=true}catch{}return json({ok:!!selfTest?.ok&&connected,app:"empire-online",version:38,database:connected,engine:selfTest,engineError:engineError||undefined},selfTest?.ok&&connected?200:503)}
  if(req.method!=="POST"||u.pathname!=="/api/room")return json({error:"not-found"},404);
  if(req.headers.get("origin")!==ORIGIN)throw new HttpError("origin-not-allowed",403);
  rate(req);ready();
  if(Number(req.headers.get("content-length")||0)>65536)throw new HttpError("طلب كبير",413);let raw=await req.text();if(raw.length>65536)throw new HttpError("طلب كبير",413);let b:any;try{b=JSON.parse(raw)}catch{throw new HttpError("طلب غير صالح")}
  if(!b||typeof b!=="object")throw new HttpError("طلب غير صالح");
- if(b.op==="create"){let name=nameOf(b.name),bots=Number(b.bots);if(name.length<1||![10,20,30,40,50].includes(bots))throw new HttpError("حدد الاسم وعدد المنافسين");let code=randomBytes(8).toString("hex"),token=secret(),x=makeEngine();try{let w=x.engine.create(name,bots,code,hash(token)),ent={...x,code,rev:1,touched:Date.now()};await ref(code).create({state:packed(w),rev:1,createdAt:Date.now(),updatedAt:Date.now()});trimCache();cache.set(code,ent);return json(output(ent,w.players[0],token))}catch(e){drop(code);try{x.window.close()}catch{}throw e}}
+ if(b.op==="create"){let name=nameOf(b.name),bots=Number(b.bots);if(name.length<1||![10,20,30,40,50].includes(bots))throw new HttpError("حدد الاسم وعدد المنافسين");let code=randomBytes(8).toString("hex"),token=secret(),x=makeEngine();try{let w=x.engine.create(name,bots,code,hash(token)),ent={...x,code,rev:1,touched:Date.now()};await db!`INSERT INTO empire_rooms (code,state,rev,created_at,updated_at) VALUES (${code},${packed(w)},1,${Date.now()},${Date.now()})`;trimCache();cache.set(code,ent);return json(output(ent,w.players[0],token))}catch(e){drop(code);try{x.window.close()}catch{}throw e}}
  let code=b.code;if(!validCode(code))throw new HttpError("أدخل رمز الغرفة المكون من 16 خانة");
  return await serial(code,async()=>{let ent=await load(code);try{
   if(b.op==="join"){if(validToken(b.token)){try{let p=auth(ent,b.token);return json(output(ent,p,b.token))}catch{}}let name=nameOf(b.name);if(!name)throw new HttpError("اكتب اسم اللاعب");let token=secret(),p;try{p=ent.engine.join(name,hash(token))}catch(e:any){throw new HttpError(e.message==="room-full"?"الغرفة ممتلئة":e.message==="name-taken"?"الاسم مستخدم؛ اختر اسمًا آخر":"تعذر الانضمام",409)}await commit(ent);return json(output(ent,p,token))}
@@ -81,4 +81,4 @@ async function handle(req:Request){
  }catch(e){if(!(e instanceof HttpError)||b.op==="action"||b.op==="join")drop(code);throw e}})
 }
 Bun.serve({port:Number(Bun.env.PORT||3000),fetch:async(req)=>{try{return await handle(req)}catch(e:any){if(e instanceof HttpError)return json({ok:false,error:e.message},e.status);console.error("Empire request error",String(e?.message||e).slice(0,200));return json({ok:false,error:"تعذر حفظ أو تنفيذ العملية؛ أعد الاتصال"},503)}}});
-console.log("Empire Online server ready",!!db,selfTest?.ok===true);
+console.log("Empire Online server ready",dbReady,selfTest?.ok===true);
