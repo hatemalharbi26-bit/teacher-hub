@@ -7,7 +7,7 @@
     "start": "bun run server.ts"
   },
   "dependencies": {
-    "firebase-admin": "13.4.0",
+    "pg": "8.16.3",
     "happy-dom": "20.0.2"
   }
 }
