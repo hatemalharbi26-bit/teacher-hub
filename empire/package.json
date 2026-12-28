@@ -1,0 +1,13 @@
+{
+  "name": "empire-online",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun run server.ts"
+  },
+  "dependencies": {
+    "firebase-admin": "13.4.0",
+    "happy-dom": "20.0.2"
+  }
+}
