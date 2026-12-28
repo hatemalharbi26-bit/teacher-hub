@@ -7,7 +7,8 @@ import { gzipSync, gunzipSync } from "node:zlib";
 const ORIGIN="https://hatemalharbi26-bit.github.io";
 const ENGINE="https://raw.githubusercontent.com/hatemalharbi26-bit/teacher-hub/09caac15a3ee109a1adf043e4938857c1e3f949d/empire/index.html";
 const COLL="empire_online_rooms_v1";
-const db=Bun.env.DATABASE_URL?new SQL(Bun.env.DATABASE_URL):null;
+const databaseURL=Bun.env.DATABASE_URL||Bun.env.ATABASE_URL;
+const db=databaseURL?new SQL(databaseURL):null;
 let dbReady=false;
 if(db)try{await db`CREATE TABLE IF NOT EXISTS empire_rooms (code text PRIMARY KEY, state text NOT NULL, rev integer NOT NULL, created_at bigint NOT NULL, updated_at bigint NOT NULL)`;dbReady=true}catch(e){console.error("Database initialization failed",e?.code||"unknown")}
 const headers={"content-type":"application/json; charset=utf-8","access-control-allow-origin":ORIGIN,"access-control-allow-methods":"GET, POST, OPTIONS","access-control-allow-headers":"content-type","cache-control":"no-store","vary":"Origin"};
